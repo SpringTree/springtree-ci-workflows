@@ -262,8 +262,10 @@ The hook gives the same answer before the push. It is feedback, not
 enforcement: `git push --no-verify` skips it, and the required check still
 refuses the pull request. It checks the name each branch gets on the remote,
 which is what the pull request will carry. Deleting a branch and pushing a tag
-are not checked, and `main` and `master` are let through as well: they are
-pushed, but never a pull request's branch.
+are not checked, and `main`, `master` and `support/<version>` are let through
+as well: they are pushed, but never a pull request's branch. A support branch
+holds a released line for hot-fixes; it is created by pushing the release's
+commit, and hot-fixes reach it through `hotfix/` pull requests.
 
 #### A new pre-push hook
 
@@ -286,12 +288,15 @@ set -eu
 # case-sensitively, as git compares branch names:
 # - beyond, develop, next: long-lived integration branches, exact names only
 # - main, master: pushed, but never a pull request's branch
+# - support/?*: a released line for hot-fixes, pushed directly, never a pull
+#   request's branch either; a name must follow, as for the prefixes
 # - dependabot/*, release-please--*: branches bots create and name
 # - <prefix>/?*: a conventional prefix followed by at least one character
 #
 branch_name_allowed() {
   case "$1" in
     beyond | develop | main | master | next) return 0 ;;
+    support/?*) return 0 ;;
     dependabot/* | release-please--*) return 0 ;;
     build/?* | chore/?* | ci/?* | docs/?* | feat/?* | fix/?* | hotfix/?* | perf/?* | refactor/?* | release/?* | test/?*) return 0 ;;
   esac

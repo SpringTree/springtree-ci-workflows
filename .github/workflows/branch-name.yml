@@ -5,8 +5,8 @@
 # the push; this is the enforcing copy, required by a branch ruleset.
 #
 # The rule is stated once, in branch_name_allowed below. The README's hook
-# carries the same function, plus main and master, which are pushed but never
-# a pull request's branch.
+# carries the same function, plus main, master and support/<version>, which
+# are pushed but never a pull request's branch.
 #
 name: branch-name
 
