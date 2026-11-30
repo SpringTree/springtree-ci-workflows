@@ -1,0 +1,55 @@
+# Checks that a pull request's branch follows the SpringTree naming convention.
+#
+# A branch cannot be renamed once its pull request is open: renaming means a
+# new pull request. The pre-push hook in the README catches a wrong name before
+# the push; this is the enforcing copy, required by a branch ruleset.
+#
+# The rule is stated once, in branch_name_allowed below. The README's hook
+# carries the same function, plus main and master, which are pushed but never
+# a pull request's branch.
+#
+name: branch-name
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  conventional:
+    name: conventional
+    runs-on: ubuntu-latest
+    steps:
+      # The branch name is chosen by whoever pushed it. It reaches the shell
+      # only through env, never through ${{ }} inside run, so a crafted name
+      # is checked as text and cannot run as a command.
+      - name: Check the branch name
+        env:
+          BRANCH_NAME: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -uo pipefail
+
+          # Exit 0 when branch name $1 is allowed. Shell patterns, matched in
+          # order and case-sensitively, as git compares branch names:
+          # - beyond, develop, next: long-lived integration branches, exact
+          #   names only, so next-thing or develop/x still need a prefix
+          # - dependabot/*, release-please--*: branches bots create and name
+          # - <prefix>/?*: a conventional prefix followed by at least one
+          #   character, so a bare feat/ is refused
+          #
+          branch_name_allowed() {
+            case "$1" in
+              beyond | develop | next) return 0 ;;
+              dependabot/* | release-please--*) return 0 ;;
+              build/?* | chore/?* | ci/?* | docs/?* | feat/?* | fix/?* | hotfix/?* | perf/?* | refactor/?* | release/?* | test/?*) return 0 ;;
+            esac
+            return 1
+          }
+
+          if branch_name_allowed "$BRANCH_NAME"; then
+            echo "Branch '${BRANCH_NAME}' follows the naming convention"
+            exit 0
+          fi
+          echo "::error title=Branch name::Branch '${BRANCH_NAME}' must start with build/ chore/ ci/ docs/ feat/ fix/ hotfix/ perf/ refactor/ release/ or test/ followed by a name, e.g. feat/export-endpoint. A branch cannot be renamed under an open pull request: push it under a new name and open a new pull request."
+          exit 1

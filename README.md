@@ -204,6 +204,158 @@ nothing, `fix` makes a patch release.
 
 ---
 
+## Checking the branch name
+
+A branch cannot be renamed under an open pull request: a wrong name means
+pushing it again under a new name and opening a new pull request. A pre-push
+hook catches the name before it leaves the machine; a required check enforces
+it on every pull request.
+
+### The rule
+
+| A branch name is allowed when it                    | Examples                                         |
+| --------------------------------------------------- | ------------------------------------------------ |
+| starts with one of the prefixes below and a name    | `feat/export-endpoint`, `release/v2.1.0`         |
+| is a long-lived integration branch, exactly         | `beyond`, `develop`, `next`                      |
+| is created by a bot                                 | `dependabot/…`, `release-please--…`              |
+
+The prefixes: `build/`, `chore/`, `ci/`, `docs/`, `feat/`, `fix/`, `hotfix/`,
+`perf/`, `refactor/`, `release/`, `test/`. Apart from `hotfix/` and `release/`
+they are the commit types of the pull request title.
+
+- A bare prefix such as `feat/` is refused: a name must follow.
+- Integration branch names match exactly, so `next-thing` or `develop/x` still
+  need a prefix.
+- Names are case-sensitive, as git compares them: `Feat/x` is refused.
+
+### The required check
+
+Add `.github/workflows/branch-name.yml` to the repository:
+
+```yaml
+name: branch-name
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+# A newer push makes the running check irrelevant.
+concurrency:
+  group: branch-name-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  branch-name:
+    uses: SpringTree/springtree-ci-workflows/.github/workflows/branch-name.yml@main
+    permissions:
+      contents: read
+```
+
+Then require the `branch-name / conventional` check in the branch ruleset, the
+same way as the pull request title check. Like that check, it runs on drafts
+and forks: it reads the branch name as text and runs none of the pull request's
+code.
+
+### The pre-push hook
+
+The hook gives the same answer before the push. It is feedback, not
+enforcement: `git push --no-verify` skips it, and the required check still
+refuses the pull request. It checks the name each branch gets on the remote,
+which is what the pull request will carry. Deleting a branch and pushing a tag
+are not checked, and `main` and `master` are let through as well: they are
+pushed, but never a pull request's branch.
+
+#### A new pre-push hook
+
+For a repository without a `.husky/pre-push`:
+
+```sh
+#!/bin/sh
+#
+# Refuses to push a branch whose name breaks the SpringTree convention.
+#
+# A branch cannot be renamed under an open pull request, so a wrong name found
+# by CI means a new pull request. This catches it first. Feedback, not
+# enforcement: `git push --no-verify` skips it, and the branch-name check in CI
+# still applies. The rule: https://github.com/SpringTree/springtree-ci-workflows#checking-the-branch-name
+#
+
+set -eu
+
+# Exit 0 when branch name $1 is allowed. Shell patterns, matched in order and
+# case-sensitively, as git compares branch names:
+# - beyond, develop, next: long-lived integration branches, exact names only
+# - main, master: pushed, but never a pull request's branch
+# - dependabot/*, release-please--*: branches bots create and name
+# - <prefix>/?*: a conventional prefix followed by at least one character
+#
+branch_name_allowed() {
+  case "$1" in
+    beyond | develop | main | master | next) return 0 ;;
+    dependabot/* | release-please--*) return 0 ;;
+    build/?* | chore/?* | ci/?* | docs/?* | feat/?* | fix/?* | hotfix/?* | perf/?* | refactor/?* | release/?* | test/?*) return 0 ;;
+  esac
+  return 1
+}
+
+# $1 is what git passes on stdin: one line per ref being pushed, as
+# <local ref> <local sha> <remote ref> <remote sha>. Returns 1 when any pushed
+# branch has a name that is not allowed, after reporting every one of them.
+#
+check_pushed_branch_names() {
+  # Prefixed names: POSIX sh has no local variables, so these are visible to
+  # the rest of a hook this is copied into.
+  branch_names_refused=0
+  while read -r _local_ref local_sha remote_ref _remote_sha; do
+    # A deletion pushes the all-zero SHA.
+    case "$local_sha" in 0000000000000000000000000000000000000000) continue ;; esac
+    # Tags and other refs are not branches.
+    case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+    pushed_branch="${remote_ref#refs/heads/}"
+    if ! branch_name_allowed "$pushed_branch"; then
+      echo "Branch '${pushed_branch}' must start with build/ chore/ ci/ docs/ feat/ fix/ hotfix/ perf/ refactor/ release/ or test/ followed by a name, e.g. feat/export-endpoint. Rename it before pushing: git branch -m <new-name>" >&2
+      branch_names_refused=1
+    fi
+  done <<PUSHED_REFS
+$1
+PUSHED_REFS
+  return "$branch_names_refused"
+}
+
+# stdin can be read only once; keep it for any check added below.
+pushed_refs="$(cat)"
+# An up-to-date push passes no refs: nothing to check or scan.
+[ -n "$pushed_refs" ] || exit 0
+check_pushed_branch_names "$pushed_refs" || exit 1
+```
+
+#### Adding it to an existing pre-push hook
+
+A hook that already reads the pushed refs, such as a gitleaks hook, cannot
+read them a second time: git passes them on stdin once.
+
+1. Copy the two functions above into the hook, near the top: after the shebang
+   and any `set` line.
+2. Directly below them, add the last four lines of the hook above. They must
+   come before anything else reads stdin and before any early `exit`: they read
+   the refs once, stop when nothing is pushed, and check the names.
+3. Find the loop that reads git's stdin: `while read … done` with nothing
+   piped into it. Make it read the kept refs instead, by putting the here-doc
+   directly after its `done`, before any `||`, `|` or `>`, which stay after it
+   (`done <<PUSHED_REFS || true`). The two lines after it must start at the
+   beginning of the line, however far the loop is indented:
+
+   ```sh
+   done <<PUSHED_REFS
+   $pushed_refs
+   PUSHED_REFS
+   ```
+
+A hook that exits early, for example when gitleaks is not installed, still
+checks the names first, because the check sits above it.
+
+---
+
 ## The gates
 
 Four jobs, run in parallel, with no dependency between them — one failure does
@@ -606,7 +758,8 @@ supply-chain / code
 supply-chain / quarantine
 ```
 
-The pull request title check reports as `pull-request-title / conventional`.
+The pull request title check reports as `pull-request-title / conventional`,
+and the branch name check as `branch-name / conventional`.
 
 Renaming a job here silently turns a required check on a caller into one that
 never reports — and a check that never reports is indistinguishable from one
