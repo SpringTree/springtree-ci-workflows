@@ -303,25 +303,29 @@ branch_name_allowed() {
 # branch has a name that is not allowed, after reporting every one of them.
 #
 check_pushed_branch_names() {
-  refused=0
+  # Prefixed names: POSIX sh has no local variables, so these are visible to
+  # the rest of a hook this is copied into.
+  branch_names_refused=0
   while read -r _local_ref local_sha remote_ref _remote_sha; do
-    # A deletion pushes the all-zero SHA; an empty line pushes nothing.
-    case "$local_sha" in "" | 0000000000000000000000000000000000000000) continue ;; esac
+    # A deletion pushes the all-zero SHA.
+    case "$local_sha" in 0000000000000000000000000000000000000000) continue ;; esac
     # Tags and other refs are not branches.
     case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
-    branch="${remote_ref#refs/heads/}"
-    if ! branch_name_allowed "$branch"; then
-      echo "Branch '${branch}' must start with build/ chore/ ci/ docs/ feat/ fix/ hotfix/ perf/ refactor/ release/ or test/ followed by a name, e.g. feat/export-endpoint. Rename it before pushing: git branch -m <new-name>" >&2
-      refused=1
+    pushed_branch="${remote_ref#refs/heads/}"
+    if ! branch_name_allowed "$pushed_branch"; then
+      echo "Branch '${pushed_branch}' must start with build/ chore/ ci/ docs/ feat/ fix/ hotfix/ perf/ refactor/ release/ or test/ followed by a name, e.g. feat/export-endpoint. Rename it before pushing: git branch -m <new-name>" >&2
+      branch_names_refused=1
     fi
-  done <<EOF
+  done <<PUSHED_REFS
 $1
-EOF
-  return "$refused"
+PUSHED_REFS
+  return "$branch_names_refused"
 }
 
 # stdin can be read only once; keep it for any check added below.
 pushed_refs="$(cat)"
+# An up-to-date push passes no refs: nothing to check or scan.
+[ -n "$pushed_refs" ] || exit 0
 check_pushed_branch_names "$pushed_refs" || exit 1
 ```
 
@@ -330,16 +334,21 @@ check_pushed_branch_names "$pushed_refs" || exit 1
 A hook that already reads the pushed refs, such as a gitleaks hook, cannot
 read them a second time: git passes them on stdin once.
 
-1. Copy the two functions above into the hook, after `set -eu`.
-2. Directly below them, before anything else reads stdin, add the last two
-   lines of the hook above: they read the refs once and check the names.
-3. Make the existing `while read …` loop read the kept refs instead of stdin,
-   by ending it like this:
+1. Copy the two functions above into the hook, near the top: after the shebang
+   and any `set` line.
+2. Directly below them, add the last four lines of the hook above. They must
+   come before anything else reads stdin and before any early `exit`: they read
+   the refs once, stop when nothing is pushed, and check the names.
+3. Find the loop that reads git's stdin: `while read … done` with nothing
+   piped into it. Make it read the kept refs instead, by putting the here-doc
+   directly after its `done`, before any `||`, `|` or `>`, which stay after it
+   (`done <<PUSHED_REFS || true`). The two lines after it must start at the
+   beginning of the line, however far the loop is indented:
 
    ```sh
-   done <<EOF
+   done <<PUSHED_REFS
    $pushed_refs
-   EOF
+   PUSHED_REFS
    ```
 
 A hook that exits early, for example when gitleaks is not installed, still
