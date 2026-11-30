@@ -1,0 +1,18 @@
+# This repository checks its own branch names with the shared check.
+#
+name: branch-name
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+# A newer push makes the running check irrelevant.
+concurrency:
+  group: branch-name-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  branch-name:
+    uses: ./.github/workflows/branch-name.yml
+    permissions:
+      contents: read
