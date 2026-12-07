@@ -453,6 +453,22 @@ repository root — that is what a lockfile means, and a subdirectory resolving
 its own tree is a tree nothing else reads. A workspace package has no lockfile
 of its own, so each tree is still installed exactly once.
 
+A pull request checks only the roots whose dependencies it changed: a root is
+checked when the pull request changes its lockfile, any `package.json` under
+it, its `.npmrc` or its `bunfig.toml`. A pull request that changes none of
+those passes without installing anything. Every root is checked when:
+
+- the pull request changes `licence-exemptions.json`, because removing an
+  exemption can fail a root whose dependencies did not change
+- the pull request changes a workflow, because the caller decides which version
+  of the gates runs
+- the run is not a pull request: the scheduled scan and a manual run check
+  every root
+
+A change to the allow-list here therefore reaches a repository's unchanged
+roots through its next scheduled scan, not through its open pull requests.
+Unused exemptions are only reported when every root was checked.
+
 Each root installs with the package manager its lockfile belongs to:
 `npm ci --ignore-scripts --no-audit --no-fund` beside a `package-lock.json`, `bun install
 --frozen-lockfile --ignore-scripts` beside a `bun.lock` or `bun.lockb`. Bun
@@ -464,8 +480,11 @@ In private and internal repositories npm's download cache (`~/.npm`) is kept
 between runs, keyed on every `package-lock.json`. Only downloads are cached,
 never `node_modules`, so every tree is still installed by the gate itself. npm
 checks each cached download against the lockfile's integrity hash and fetches
-it again when it does not match. A pull request restores its base branch's cache
-but saves only its own. Public repositories install without the cache.
+it again when it does not match. A pull request only restores the cache; the
+scheduled scan and manual runs save it, and only when no cache was found under
+the current lockfiles. A pull request's own cache would be
+visible to that pull request alone, so uploading it cost more than it saved.
+Public repositories install without the cache.
 
 The allow-list fails closed: a licence nobody has classified is refused until
 someone looks at it, and a malformed list refuses everything rather than
