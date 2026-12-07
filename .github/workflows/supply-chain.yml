@@ -358,7 +358,12 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # Depth 2: on a pull request the checkout is GitHub's merge commit, and
+      # its first parent, the base branch, is what the changed files are
+      # measured against.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
 
       # A directory with its own lockfile is an independent install root: that
       # is what a lockfile means. Installing only at the repository root would
@@ -386,9 +391,56 @@ jobs:
           # `|| true` because grep exits 1 when nothing matches, which under
           # `set -e` would fail the step on exactly the repositories that have
           # no lockfile — the case this discovery exists to detect.
-          echo "roots=${roots}" >> "$GITHUB_OUTPUT"
 
-          if [ -z "$roots" ]; then
+          # A pull request checks only the roots whose dependencies it can have
+          # changed; every other run checks them all. Including a root too many
+          # is harmless, so any doubt falls back to the full scan:
+          # - no merge commit to compare against
+          # - licence-exemptions.json changed: removing an exemption can fail
+          #   a root whose dependencies did not change
+          # - a workflow changed: the caller decides which gate version runs
+          # A root is selected when a changed file under it is one of the files
+          # that decide what it installs: a lockfile, any package.json (workspace
+          # packages included), .npmrc or bunfig.toml.
+          #
+          scope="full"
+          selected_roots="$roots"
+          # HEAD^2 exists only on a merge commit: without one, HEAD^1 would be
+          # just the previous commit, not the base branch.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+            git rev-parse -q --verify 'HEAD^2' >/dev/null &&
+            changed_files="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)"; then
+            if grep -qE '^(licence-exemptions\.json|\.github/workflows/.*)$' <<< "$changed_files"; then
+              echo "licence-exemptions.json or a workflow changed — every root is checked"
+            else
+              scope="changed"
+              selected_roots=""
+              # Changed files named like one of the dependency-deciding files,
+              # at any depth.
+              dependency_files="$(grep -E '(^|/)(package\.json|package-lock\.json|bun\.lockb?|\.npmrc|bunfig\.toml)$' <<< "$changed_files" || true)"
+              # Each file belongs to the deepest root that contains it, as a
+              # nested root resolves its own tree. A file under no root belongs
+              # to the repository root, which counts only if it is a root.
+              while IFS= read -r dependency_file; do
+                [ -n "$dependency_file" ] || continue
+                owner="."
+                for root in $roots; do
+                  case "$dependency_file" in
+                    "$root"/*) if [ "${#root}" -gt "${#owner}" ] || [ "$owner" = "." ]; then owner="$root"; fi ;;
+                  esac
+                done
+                case " $roots " in *" $owner "*) ;; *) continue ;; esac
+                case " $selected_roots " in *" $owner "*) ;; *) selected_roots="${selected_roots}${owner} " ;; esac
+              done <<< "$dependency_files"
+            fi
+          fi
+          echo "roots=${selected_roots}" >> "$GITHUB_OUTPUT"
+          echo "scope=${scope}" >> "$GITHUB_OUTPUT"
+
+          if [ "$scope" = "changed" ] && [ -n "$roots" ]; then
+            echo "install roots: ${roots}"
+            echo "changed by this pull request: ${selected_roots:-none — no dependency files changed, so no licences to check; the scheduled run checks every root}"
+          elif [ -z "$roots" ]; then
             # Distinguish the two ways of having nothing to do, because they
             # mean different things: no manifests at all is a repository this
             # gate does not apply to, while manifests with no lockfile is a
@@ -453,8 +505,15 @@ jobs:
       # The key is every package-lock.json together; a lockfile change misses
       # it, and the restore key then brings back the newest cache before it,
       # so only the changed packages are downloaded.
-      - if: steps.npm-cache.outputs.enabled == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      #
+      # Restored here, saved after the check only by runs that are not pull
+      # requests. A pull request's cache is visible to that pull request
+      # alone, and the base branch's cache usually misses its key, so saving
+      # it would upload the whole cache again for one pull request's use.
+      - name: Restore the npm cache
+        id: npm-cache-restore
+        if: steps.npm-cache.outputs.enabled == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
           key: licences-npm-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
@@ -560,6 +619,9 @@ jobs:
           # A fixed path, so a CODEOWNERS line on it cannot be sidestepped by
           # pointing the gate at a file nobody owns.
           LICENCE_EXEMPTIONS: licence-exemptions.json
+          # "full", or "changed" when a pull request installs only the roots
+          # whose dependencies it changed.
+          LICENCE_SCAN_SCOPE: ${{ steps.roots.outputs.scope }}
           LABS_REGISTRIES: ${{ steps.labs.outputs.registries }}
           LABS_REGISTRY_TOKEN: ${{ steps.labs-auth.outputs.access_token }}
         run: |
@@ -1068,14 +1130,30 @@ jobs:
           done
 
           # An exemption that matches no installed package is a decision about
-          # nothing. Warned, not failed: it is harmless, only stale.
-          if [ -n "$exemption_rules" ]; then
+          # nothing. Warned, not failed: it is harmless, only stale. Only when
+          # every root was checked: an exemption for a root that was skipped
+          # would otherwise look unused.
+          if [ -n "$exemption_rules" ] && [ "$LICENCE_SCAN_SCOPE" = "full" ]; then
             jq -r 'keys[]' "$exemption_rules" | while IFS= read -r selector; do
               grep -qxF "$selector" "$exemptions_used" ||
                 echo "::warning title=Licence exemptions::$selector matches no installed package — remove it from $LICENCE_EXEMPTIONS"
             done
           fi
           exit "$status"
+
+      # Saved under the key the restore looked for, so an unchanged cache
+      # (an exact hit) is not uploaded again. Also after a failed check: the
+      # downloads are just as valid.
+      - name: Save the npm cache
+        if: >-
+          !cancelled()
+          && github.event_name != 'pull_request'
+          && steps.npm-cache.outputs.enabled == 'true'
+          && steps.npm-cache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache-restore.outputs.cache-primary-key }}
 
   code:
     name: code
