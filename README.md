@@ -170,6 +170,9 @@ the commit, or push a second one.
 - **The rules are `@commitlint/config-conventional`**, the same the
   `coding-guidelines` commit hook installs. A repository's own commitlint config
   is not read: the rules are decided once, here.
+- **Body and footer lines may be any length.** Release tooling does not read
+  line wrapping, and a long URL or endpoint path cannot be wrapped. The header
+  is still limited to 100 characters.
 - **Merge, revert and `fixup!` messages fail.** commitlint passes them
   unchecked by default, but release tooling cannot read them. A pull request
   made with GitHub's Revert button needs its title changed to `revert: …`.
