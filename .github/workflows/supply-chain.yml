@@ -181,9 +181,10 @@ jobs:
       # would look green while the local copy cried wolf, which is how a gate
       # stops being read.
       #
-      # The organisation's rules only. A finding is accepted in exactly one
-      # place: .gitleaksignore at the repository root, one fingerprint per
-      # finding, which a CODEOWNERS line puts under security-officer review.
+      # The organisation's rules only. A gitleaks finding is accepted in
+      # exactly one place: .gitleaksignore at the repository root, one
+      # fingerprint per finding, which a CODEOWNERS line puts under
+      # security-officer review. TruffleHog's is .trufflehogignore, below.
       # - --config: a .gitleaks.toml in the repository would replace the rules
       # - --ignore-gitleaks-allow: an inline gitleaks:allow comment can sit in
       #   any file, so no review rule can cover it
@@ -218,7 +219,8 @@ jobs:
           #
           # --no-ignore-tag: an inline trufflehog:ignore comment can sit in any
           # file, so no review rule can cover it. Findings are set aside below,
-          # by the organisation's filters only.
+          # by the organisation's filters or the repository's reviewed
+          # .trufflehogignore.
           findings="$(mktemp)"
           if [ -n "$LOG_OPTS" ]; then
             trufflehog git "file://." \
@@ -305,6 +307,27 @@ jobs:
             return 1
           }
 
+          # TruffleHog can exclude whole paths, not one finding, so this gate
+          # reads .trufflehogignore: the counterpart of .gitleaksignore, under the
+          # same security-officer review. One fingerprint per line:
+          #   <commit>:<file>:<detector>:<line>
+          # - the commit pins the entry to content that cannot change, so it
+          #   never accepts a secret added later at the same place
+          # - whole lines are compared in bash, not with grep: a file name may
+          #   hold a newline, which grep would read as several patterns
+          # - `|| [ -n "$entry" ]` keeps a last line without a newline
+          ignore_file=".trufflehogignore"
+
+          # $1 the finding's fingerprint. True when the repository accepts it.
+          finding_is_accepted() {
+            local entry
+            [ -f "$ignore_file" ] || return 1
+            while IFS= read -r entry || [ -n "$entry" ]; do
+              [ "$entry" = "$1" ] && return 0
+            done < "$ignore_file"
+            return 1
+          }
+
           kept=0
           while IFS= read -r finding; do
             raw="$(jq -r '.Raw // ""' <<< "$finding")"
@@ -312,6 +335,7 @@ jobs:
             file="$(jq -r '.SourceMetadata.Data.Git.file // ""' <<< "$finding")"
             line="$(jq -r '.SourceMetadata.Data.Git.line // ""' <<< "$finding")"
             detector="$(jq -r '.DetectorName // "unknown"' <<< "$finding")"
+            fingerprint="${commit}:${file}:${detector}:${line}"
 
             # Any field missing, or the line unreadable, leaves the finding
             # standing: the filter only sets a finding aside on evidence,
@@ -333,10 +357,14 @@ jobs:
               echo "::notice title=TruffleHog::${detector} match in ${file}:${line} (${commit:0:7}) lies inside an embedded font — not a secret"
               continue
             fi
+            if [ -n "$commit" ] && finding_is_accepted "$fingerprint"; then
+              echo "::notice title=TruffleHog::${detector} match in ${file}:${line} (${commit:0:7}) is accepted in ${ignore_file}"
+              continue
+            fi
 
             kept=$((kept + 1))
-            printf 'Found unverified result\n  Detector: %s\n  File:     %s:%s\n  Commit:   %s\n  Raw:      %s\n\n' \
-              "$detector" "$file" "$line" "$commit" "$raw"
+            printf 'Found unverified result\n  Detector:    %s\n  File:        %s:%s\n  Commit:      %s\n  Raw:         %s\n  Fingerprint: %s\n\n' \
+              "$detector" "$file" "$line" "$commit" "$raw" "$fingerprint"
           done < <(jq -c 'select(.DetectorName != null)' "$findings")
 
           if [ "$kept" -gt 0 ]; then
