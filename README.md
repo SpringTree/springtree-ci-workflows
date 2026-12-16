@@ -459,8 +459,18 @@ TruffleHog itself can only exclude whole paths, not one finding;
   under the new commit. Add the new fingerprint then. Where possible, avoid this
   by removing the value before the merge.
 
-Put both files under security-officer review in `CODEOWNERS` before using them,
-with the other lines in [Who decides what](#who-decides-what).
+Both files belong under security-officer review in `CODEOWNERS`, with the other
+lines in [Who decides what](#who-decides-what). The gate fails when a repository
+has one of these files and `CODEOWNERS` does not give it an owner:
+
+- the file needs a line of its own, with an owner; a `*` line does not count
+- no wildcard line that also matches it may follow, because the last match wins
+- the file must be a regular file, not a symbolic link
+
+A repository without the files needs no lines. Add the line in an earlier pull
+request than the file: GitHub reads `CODEOWNERS` from the base branch, so a line
+added together with the file does not yet request that review. The gate cannot
+see whether the ruleset requires code owner review.
 
 An inline comment can sit in any file, so no review rule can cover it; that
 is why both kinds are ignored.

@@ -373,6 +373,69 @@ jobs:
           fi
           echo "TruffleHog: no candidate secrets"
 
+      # An ignore file is only as good as its review, so a repository that has
+      # one must name its owner in CODEOWNERS. Without the file there is
+      # nothing to guard, and nothing is asked.
+      # - !cancelled(): also after a finding, so both are reported in one run
+      # - the owner is not checked against a team name: organisations differ
+      # - whether the review is enforced is up to the branch ruleset, which
+      #   this job cannot read
+      - name: Ignore files have a code owner
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          # GitHub uses the first CODEOWNERS it finds, in this order.
+          codeowners=""
+          for candidate in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
+            if [ -f "$candidate" ]; then
+              codeowners="$candidate"
+              break
+            fi
+          done
+
+          # True when CODEOWNERS gives root file $1 an owner on a line of its
+          # own. The last matching line wins, so a later wildcard undoes it:
+          #   <pattern> <owner>... [# comment]
+          # - a * line alone is not enough: it names the project team
+          # - a leading / or **/ is dropped; both can match a root file
+          # - $pattern is unquoted in the second comparison to match as a glob
+          # - an owner is @user, @org/team or an email address, so holds an @
+          # shellcheck disable=SC2053
+          has_code_owner() {
+            local line pattern owners guarded=1
+            [ -n "$codeowners" ] || return 1
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="${line%$'\r'}"
+              read -r pattern owners <<< "${line%%#*}"
+              pattern="${pattern#/}"
+              pattern="${pattern#\*\*/}"
+              if [ "$pattern" = "$1" ]; then
+                guarded=1
+                if [[ "$owners" == *@* ]]; then guarded=0; fi
+              elif [[ "$1" == $pattern ]]; then
+                guarded=1
+              fi
+            done < "$codeowners"
+            return "$guarded"
+          }
+
+          failed=0
+          for ignore_file in .gitleaksignore .trufflehogignore; do
+            # A link's target could change without touching the guarded path.
+            if [ -L "$ignore_file" ]; then
+              echo "::error title=Ignore file::${ignore_file} is a symbolic link — make it a regular file, so its CODEOWNERS line covers its content"
+              failed=1
+            elif [ ! -e "$ignore_file" ]; then
+              echo "${ignore_file}: not used"
+            elif has_code_owner "$ignore_file"; then
+              echo "${ignore_file}: guarded by ${codeowners}"
+            else
+              echo "::error title=Ignore file::${ignore_file} has no code owner. Add this line to ${codeowners:-CODEOWNERS}, below any wildcard line: /${ignore_file} @<organisation>/security-officers"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   licences:
     name: licences
     runs-on: ubuntu-latest
