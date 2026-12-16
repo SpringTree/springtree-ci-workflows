@@ -394,7 +394,7 @@ flags a developer's local `.env` on every run — invisible in CI, where a fresh
 checkout has none, and noisy everywhere else. A gate that cries wolf locally
 while showing green in CI stops being read.
 
-Three kinds of TruffleHog finding are set aside, each with a notice in the log:
+Three kinds of TruffleHog finding are set aside in every repository, each with a notice in the log:
 package integrity hashes, JDBC URLs without credentials and embedded fonts.
 
 Package integrity hashes: several of TruffleHog's detectors are a keyword followed by a run of alphanumerics, and a
@@ -430,16 +430,47 @@ configuration only:
 
 | Mechanism                               | Honoured |
 | --------------------------------------- | -------- |
-| `.gitleaksignore` at the repository root | yes      |
+| `.gitleaksignore` at the repository root | yes, for gitleaks findings |
+| `.trufflehogignore` at the repository root | yes, for TruffleHog findings |
 | `.gitleaks.toml` in the repository      | no — gitleaks runs with its pinned default rules |
 | inline `gitleaks:allow` comments        | no       |
 | inline `trufflehog:ignore` comments     | no       |
 
-`.gitleaksignore` is the one place a repository accepts a finding: one
-fingerprint per line, with a comment saying why — a secret rotated or never
-real. It is the only way to accept a finding in history, which cannot be
-edited. Put it under security-officer review in `CODEOWNERS`, with the other
-lines in [Who decides what](#who-decides-what).
+These two files are the only places a repository accepts a finding, including
+one in history, which cannot be edited. Each tool reads only its own file, so a
+value both tools report needs an entry in both. They hold one fingerprint per
+line, with a comment on the line above saying why: a secret that was rotated, or
+a value that was never one, such as a match in a bundled third-party file.
+
+TruffleHog itself can only exclude whole paths, not one finding;
+`.trufflehogignore` is read by this gate. A failed run prints each finding's fingerprint, ready to copy:
+
+```
+# <commit>:<file>:<detector>:<line>
+# Never a secret: sample value in a bundled library
+3f1c0e5a9b7d2c4e6f8091a2b3c4d5e6f7089abc:vendor/library.min.js:Box:12
+```
+
+- **An entry accepts one detector on one line of one commit.** Wildcards and
+  whole files are not supported. An accepted finding is still named in a notice.
+- **Never put the secret's value in the file**, not even in the comment.
+- **A squash merge creates a new commit.** An entry made for a pull request's
+  commit does not match it, so the scheduled scan reports the finding again
+  under the new commit. Add the new fingerprint then. Where possible, avoid this
+  by removing the value before the merge.
+
+Both files belong under security-officer review in `CODEOWNERS`, with the other
+lines in [Who decides what](#who-decides-what). The gate fails when a repository
+has one of these files and `CODEOWNERS` does not give it an owner:
+
+- the file needs a line of its own, with an owner; a `*` line does not count
+- no wildcard line that also matches it may follow, because the last match wins
+- the file must be a regular file, not a symbolic link
+
+A repository without the files needs no lines. Add the line in an earlier pull
+request than the file: GitHub reads `CODEOWNERS` from the base branch, so a line
+added together with the file does not yet request that review. The gate cannot
+see whether the ruleset requires code owner review.
 
 An inline comment can sit in any file, so no review rule can cover it; that
 is why both kinds are ignored.
@@ -635,6 +666,7 @@ matching line wins:
 /licence-exemptions.json            @SpringTree/security-officers
 /.github/workflows/compliance.yml   @SpringTree/security-officers
 /.gitleaksignore                    @SpringTree/security-officers
+/.trufflehogignore                  @SpringTree/security-officers
 /CODEOWNERS                         @SpringTree/security-officers
 ```
 

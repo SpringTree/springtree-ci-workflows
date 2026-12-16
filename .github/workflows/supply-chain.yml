@@ -181,9 +181,10 @@ jobs:
       # would look green while the local copy cried wolf, which is how a gate
       # stops being read.
       #
-      # The organisation's rules only. A finding is accepted in exactly one
-      # place: .gitleaksignore at the repository root, one fingerprint per
-      # finding, which a CODEOWNERS line puts under security-officer review.
+      # The organisation's rules only. A gitleaks finding is accepted in
+      # exactly one place: .gitleaksignore at the repository root, one
+      # fingerprint per finding, which a CODEOWNERS line puts under
+      # security-officer review. TruffleHog's is .trufflehogignore, below.
       # - --config: a .gitleaks.toml in the repository would replace the rules
       # - --ignore-gitleaks-allow: an inline gitleaks:allow comment can sit in
       #   any file, so no review rule can cover it
@@ -218,7 +219,8 @@ jobs:
           #
           # --no-ignore-tag: an inline trufflehog:ignore comment can sit in any
           # file, so no review rule can cover it. Findings are set aside below,
-          # by the organisation's filters only.
+          # by the organisation's filters or the repository's reviewed
+          # .trufflehogignore.
           findings="$(mktemp)"
           if [ -n "$LOG_OPTS" ]; then
             trufflehog git "file://." \
@@ -305,6 +307,27 @@ jobs:
             return 1
           }
 
+          # TruffleHog can exclude whole paths, not one finding, so this gate
+          # reads .trufflehogignore: the counterpart of .gitleaksignore, under the
+          # same security-officer review. One fingerprint per line:
+          #   <commit>:<file>:<detector>:<line>
+          # - the commit pins the entry to content that cannot change, so it
+          #   never accepts a secret added later at the same place
+          # - whole lines are compared in bash, not with grep: a file name may
+          #   hold a newline, which grep would read as several patterns
+          # - `|| [ -n "$entry" ]` keeps a last line without a newline
+          ignore_file=".trufflehogignore"
+
+          # $1 the finding's fingerprint. True when the repository accepts it.
+          finding_is_accepted() {
+            local entry
+            [ -f "$ignore_file" ] || return 1
+            while IFS= read -r entry || [ -n "$entry" ]; do
+              [ "$entry" = "$1" ] && return 0
+            done < "$ignore_file"
+            return 1
+          }
+
           kept=0
           while IFS= read -r finding; do
             raw="$(jq -r '.Raw // ""' <<< "$finding")"
@@ -312,6 +335,7 @@ jobs:
             file="$(jq -r '.SourceMetadata.Data.Git.file // ""' <<< "$finding")"
             line="$(jq -r '.SourceMetadata.Data.Git.line // ""' <<< "$finding")"
             detector="$(jq -r '.DetectorName // "unknown"' <<< "$finding")"
+            fingerprint="${commit}:${file}:${detector}:${line}"
 
             # Any field missing, or the line unreadable, leaves the finding
             # standing: the filter only sets a finding aside on evidence,
@@ -333,10 +357,14 @@ jobs:
               echo "::notice title=TruffleHog::${detector} match in ${file}:${line} (${commit:0:7}) lies inside an embedded font — not a secret"
               continue
             fi
+            if [ -n "$commit" ] && finding_is_accepted "$fingerprint"; then
+              echo "::notice title=TruffleHog::${detector} match in ${file}:${line} (${commit:0:7}) is accepted in ${ignore_file}"
+              continue
+            fi
 
             kept=$((kept + 1))
-            printf 'Found unverified result\n  Detector: %s\n  File:     %s:%s\n  Commit:   %s\n  Raw:      %s\n\n' \
-              "$detector" "$file" "$line" "$commit" "$raw"
+            printf 'Found unverified result\n  Detector:    %s\n  File:        %s:%s\n  Commit:      %s\n  Raw:         %s\n  Fingerprint: %s\n\n' \
+              "$detector" "$file" "$line" "$commit" "$raw" "$fingerprint"
           done < <(jq -c 'select(.DetectorName != null)' "$findings")
 
           if [ "$kept" -gt 0 ]; then
@@ -344,6 +372,69 @@ jobs:
             exit 1
           fi
           echo "TruffleHog: no candidate secrets"
+
+      # An ignore file is only as good as its review, so a repository that has
+      # one must name its owner in CODEOWNERS. Without the file there is
+      # nothing to guard, and nothing is asked.
+      # - !cancelled(): also after a finding, so both are reported in one run
+      # - the owner is not checked against a team name: organisations differ
+      # - whether the review is enforced is up to the branch ruleset, which
+      #   this job cannot read
+      - name: Ignore files have a code owner
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          # GitHub uses the first CODEOWNERS it finds, in this order.
+          codeowners=""
+          for candidate in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
+            if [ -f "$candidate" ]; then
+              codeowners="$candidate"
+              break
+            fi
+          done
+
+          # True when CODEOWNERS gives root file $1 an owner on a line of its
+          # own. The last matching line wins, so a later wildcard undoes it:
+          #   <pattern> <owner>... [# comment]
+          # - a * line alone is not enough: it names the project team
+          # - a leading / or **/ is dropped; both can match a root file
+          # - $pattern is unquoted in the second comparison to match as a glob
+          # - an owner is @user, @org/team or an email address, so holds an @
+          # shellcheck disable=SC2053
+          has_code_owner() {
+            local line pattern owners guarded=1
+            [ -n "$codeowners" ] || return 1
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="${line%$'\r'}"
+              read -r pattern owners <<< "${line%%#*}"
+              pattern="${pattern#/}"
+              pattern="${pattern#\*\*/}"
+              if [ "$pattern" = "$1" ]; then
+                guarded=1
+                if [[ "$owners" == *@* ]]; then guarded=0; fi
+              elif [[ "$1" == $pattern ]]; then
+                guarded=1
+              fi
+            done < "$codeowners"
+            return "$guarded"
+          }
+
+          failed=0
+          for ignore_file in .gitleaksignore .trufflehogignore; do
+            # A link's target could change without touching the guarded path.
+            if [ -L "$ignore_file" ]; then
+              echo "::error title=Ignore file::${ignore_file} is a symbolic link — make it a regular file, so its CODEOWNERS line covers its content"
+              failed=1
+            elif [ ! -e "$ignore_file" ]; then
+              echo "${ignore_file}: not used"
+            elif has_code_owner "$ignore_file"; then
+              echo "${ignore_file}: guarded by ${codeowners}"
+            else
+              echo "::error title=Ignore file::${ignore_file} has no code owner. Add this line to ${codeowners:-CODEOWNERS}, below any wildcard line: /${ignore_file} @<organisation>/security-officers"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   licences:
     name: licences
