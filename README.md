@@ -394,8 +394,9 @@ flags a developer's local `.env` on every run — invisible in CI, where a fresh
 checkout has none, and noisy everywhere else. A gate that cries wolf locally
 while showing green in CI stops being read.
 
-Three kinds of TruffleHog finding are set aside in every repository, each with a notice in the log:
-package integrity hashes, JDBC URLs without credentials and embedded fonts.
+Four kinds of TruffleHog finding are set aside in every repository, each with a
+notice in the log: package integrity hashes, JDBC URLs without credentials,
+embedded fonts and commit SHAs.
 
 Package integrity hashes: several of TruffleHog's detectors are a keyword followed by a run of alphanumerics, and a
 base64 or hex hash satisfies that by chance — `TLy` and `Box` both fire on npm
@@ -424,6 +425,16 @@ set aside only when its value lies inside a base64 run of at least 1000
 characters, on its line, that decodes to a TrueType, OpenType, font collection,
 WOFF or WOFF2 file, recognised by the format's first four bytes. Base64 that
 decodes to anything else, such as an encoded key file, stays a finding.
+
+Commit SHAs: some API tokens are 40 characters, like a commit SHA, so a detector
+fires on a SHA when its keyword is nearby. Pinning `cloudflare/wrangler-action`
+by commit is reported as a Cloudflare token. A finding is set aside only when
+its value is exactly the SHA in one of these lines:
+
+- `uses: <owner>/<repo>[/<path>]@<sha>`: a pinned action or reusable workflow
+- `<sha>:<file>:<detector>:<line>` in `.gitleaksignore` or `.trufflehogignore`
+
+A 40-character hex secret in exactly that place would pass; that is the trade.
 
 No detector is switched off. Both tools run with the organisation's
 configuration only:
