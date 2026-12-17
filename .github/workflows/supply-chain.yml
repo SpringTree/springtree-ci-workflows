@@ -307,6 +307,35 @@ jobs:
             return 1
           }
 
+          # A commit SHA is 40 hex characters, which is also the shape of some
+          # API tokens, so a detector fires on it when its keyword is nearby:
+          # CloudflareApiToken matched the SHA pinning cloudflare/wrangler-action.
+          # A finding is set aside only when its value is exactly the SHA in:
+          # - pinned_action_pattern: a whole line pinning an action or workflow
+          #     [- ]uses: <owner>/<repo>[/<path>]@<sha> [# comment]
+          # - fingerprint_pattern: a whole line of an ignore file, which would
+          #   otherwise report itself when it accepts such a finding
+          #     <sha>:<file>:<detector or rule>:<line>
+          # A 40-character hex secret in one of these places would pass; that
+          # is the trade.
+          pinned_action_pattern="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@([0-9a-f]{40})[\"']?[[:space:]]*(#.*)?$"
+          fingerprint_pattern='^([0-9a-f]{40}):.+:[^:]+:[0-9]+$'
+
+          # $1 the finding's line, $2 its raw value, $3 its file.
+          value_is_commit_sha() {
+            if [[ "$1" =~ $pinned_action_pattern ]]; then
+              [ "${BASH_REMATCH[2]}" = "$2" ]
+              return
+            fi
+            case "$3" in
+              .gitleaksignore | .trufflehogignore)
+                [[ "$1" =~ $fingerprint_pattern ]] && [ "${BASH_REMATCH[1]}" = "$2" ]
+                return
+                ;;
+            esac
+            return 1
+          }
+
           # TruffleHog can exclude whole paths, not one finding, so this gate
           # reads .trufflehogignore: the counterpart of .gitleaksignore, under the
           # same security-officer review. One fingerprint per line:
@@ -355,6 +384,10 @@ jobs:
             fi
             if [ -n "$content" ] && embedded_font_holds "$content" "$raw"; then
               echo "::notice title=TruffleHog::${detector} match in ${file}:${line} (${commit:0:7}) lies inside an embedded font — not a secret"
+              continue
+            fi
+            if [ -n "$content" ] && value_is_commit_sha "$content" "$raw" "$file"; then
+              echo "::notice title=TruffleHog::${detector} match in ${file}:${line} (${commit:0:7}) is a commit SHA — not a secret"
               continue
             fi
             if [ -n "$commit" ] && finding_is_accepted "$fingerprint"; then
